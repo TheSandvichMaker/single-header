@@ -3,6 +3,11 @@
 #ifndef DC_HEADER
 #define DC_HEADER
 
+// syscall() and friends are only declared with _DEFAULT_SOURCE, which strict -std=c11 leaves off
+#if defined(DC_IMPL) && defined(__linux__) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE
+#endif
+
 // Editor
 #if _10X_EDITOR
 	#define _WIN32
@@ -13,6 +18,24 @@
 
 #ifndef DC_USE_BACKSLASH_AS_PATH_SEPARATOR_ON_WINDOWS
 #define DC_USE_BACKSLASH_AS_PATH_SEPARATOR_ON_WINDOWS 0
+#endif
+
+#ifdef __cplusplus
+#include <atomic>
+using std::atomic_compare_exchange_strong_explicit;
+using std::atomic_fetch_add_explicit;
+using std::atomic_fetch_and_explicit;
+using std::atomic_fetch_or_explicit;
+using std::atomic_fetch_sub_explicit;
+using std::atomic_load_explicit;
+using std::atomic_store_explicit;
+using std::atomic_thread_fence;
+using std::memory_order_acquire;
+using std::memory_order_relaxed;
+using std::memory_order_release;
+using std::memory_order_seq_cst;
+#else
+#include <stdatomic.h>
 #endif
 
 #ifdef __cplusplus
@@ -27,7 +50,6 @@ extern "C" {
 #include <stdlib.h>
 #include <string.h>
 // TODO(daniel): Hand-roll atomics to avoid C11 dependency?
-#include <stdatomic.h>
 
 #ifdef __cplusplus
 #define DC_ATOMIC(x) std::atomic<x>
@@ -114,8 +136,8 @@ typedef int32_t rune;
 #define GB(x) ((isz)(x) << 30)
 #define TB(x) ((isz)(x) << 40)
 
-#define round_up_pow2(x, y) ((y) > 0 ? (((x) + ((y) - 1)) & (-(isz)y)) : (x))
-#define round_down_pow2(x, y) ((y) > 0 ? ((x) & (-(isz)y)) : (x))
+#define round_up_pow2(x, y) ((y) > 0 ? (((x) + ((y) - 1)) & (-(isz)(y))) : (x))
+#define round_down_pow2(x, y) ((y) > 0 ? ((x) & (-(isz)(y))) : (x))
 
 fn_local u8 *align_pointer(void *ptr, isz align)
 {
@@ -129,8 +151,8 @@ fn_local u8 *align_pointer(void *ptr, isz align)
 #define sll_push_back_ex(f, l, n, next) (((l) != NULL ? ((l)->next = (n), (l) = (n)) : ((f) = (n), (l) = (n))), (n)->next = NULL)
 #define sll_push_back(f, l, n) sll_push_back_ex(f, l, n, next)
 
-#define dll_push_front_ex(f, l, n, next, prev) ((f) == NULL ? (f) = (l) = (n) : ((f)->prev = (n), (n)->next = (f), (n)->prev = NULL, (f) = (n)))
-#define dll_push_back_ex(f, l, n, next, prev)  ((f) == NULL ? (f) = (l) = (n) : ((n)->prev = (l), (n)->next = NULL, (l)->next = (n), (l) = (n)))
+#define dll_push_front_ex(f, l, n, next, prev) ((f) == NULL ? ((n)->next = (n)->prev = NULL, (f) = (l) = (n)) : ((f)->prev = (n), (n)->next = (f), (n)->prev = NULL, (f) = (n)))
+#define dll_push_back_ex(f, l, n, next, prev)  ((f) == NULL ? ((n)->next = (n)->prev = NULL, (f) = (l) = (n)) : ((n)->prev = (l), (n)->next = NULL, (l)->next = (n), (l) = (n)))
 
 #define dll_push_front(f, l, n) dll_push_front_ex(f, l, n, next, prev)
 #define dll_push_back(f, l, n) dll_push_back_ex(f, l, n, next, prev)
@@ -138,7 +160,7 @@ fn_local u8 *align_pointer(void *ptr, isz align)
 #define dll_remove_ex(f, l, n, next, prev)                   \
 	(                                                        \
 	  ((n)->prev != NULL ? (n)->prev->next = (n)->next : 0), \
-	  ((n)->next != NULL ? (n)->prev->next = (n)->prev : 0), \
+	  ((n)->next != NULL ? (n)->next->prev = (n)->prev : 0), \
 	  ((n) == (f)        ? (f) = (n)->next             : 0), \
 	  ((n) == (l)        ? (l) = (n)->prev             : 0)  \
 	)
@@ -187,6 +209,19 @@ fn_local u8 *align_pointer(void *ptr, isz align)
 #endif
 
 //
+// Assert
+//
+
+// TODO
+#include <assert.h>
+
+#define dc_assert(...) assert(__VA_ARGS__)
+// TODO
+#define dc_assert_debug(...) assert(__VA_ARGS__)
+#define dc_always(x) (assert(x), x)
+#define dc_never(x) (assert(!(x)), x)
+
+//
 // Math Types
 //
 
@@ -223,18 +258,39 @@ typedef union V2
 {
 	struct { f32 x, y; };
 	f32 e[2];
+#ifdef __cplusplus
+	f32 &operator[](isz index)
+	{
+		dc_assert_debug(index < 2);
+		return e[index];
+	}
+#endif
 } V2;
 
 typedef union V3
 {
 	struct { f32 x, y, z; };
 	f32 e[3];
+#ifdef __cplusplus
+	f32 &operator[](isz index)
+	{
+		dc_assert_debug(index < 3);
+		return e[index];
+	}
+#endif
 } V3;
 
 typedef union V4
 {
 	struct { f32 x, y, z, w; };
 	f32 e[4];
+#ifdef __cplusplus
+	f32 &operator[](isz index)
+	{
+		dc_assert_debug(index < 4);
+		return e[index];
+	}
+#endif
 } V4;
 
 // Inline Math
@@ -261,6 +317,7 @@ typedef struct Random_Series
 fn Random_Series random_series_make(u32 seed);
 
 fn u32 random_u32(Random_Series *r);
+fn u64 random_u64(Random_Series *r);
 
 // returns random [0, 1) float
 fn f32 random_unilateral    (Random_Series *r);
@@ -326,22 +383,9 @@ typedef struct String16
 } String16;
 
 #define String_Storage(size) struct { isz count; char chars[size]; }
-#define string_from_storage(storage) (DF_STRUCT_LIT(String) { (storage).chars, (storage.count) })
+#define string_from_storage(storage) (DC_COMPOUND_LIT(String) { (storage).chars, (storage).count })
 #define string_into_storage(storage, string) (copy_bytes((storage).chars, (string).chars, MIN((isz)ArrayCount((storage).chars), (string).count)), (storage).count = (string).count)
 #define string_storage_size(storage) ((isz)ArrayCount((storage).chars))
-
-//
-// Assert
-//
-
-// TODO
-#include <assert.h>
-
-#define dc_assert(...) assert(__VA_ARGS__)
-// TODO
-#define dc_assert_debug(...) assert(__VA_ARGS__)
-#define dc_always(x) (assert(x), x)
-#define dc_never(x) (assert(!(x)), x)
 
 //
 // Memory
@@ -378,11 +422,12 @@ fn void vm_decommit(void *address, isz size);
 fn void vm_release(Memory memory);
 
 // memcpy and memset type stuff
-#define copy_bytes(dst, src, len) (memmove(dst, src, (size_t)(len)), dst)
-#define copy_array(dst, src, count) copy_bytes(dst, src, (count) * dc_sizeof(src[0]))
+#define copy_bytes(dst, src, len) memmove(dst, src, (size_t)(len))
+#define copy_array(dst, src, count) copy_bytes(dst, src, (count) * dc_sizeof((src)[0]))
 #define zero_memory(mem, len) memset(mem, 0, (size_t)(len))
 #define zero_array(mem, count) zero_memory(mem, (count) * dc_sizeof((mem)[0]))
 #define zero_struct(mem) zero_array(mem, 1)
+#define copy_struct(dst, src) copy_array(dst, src, 1)
 
 // Arena
 #ifndef DC_ARENA_DEBUG
@@ -416,7 +461,7 @@ typedef struct Arena_Debug_State
 } Arena_Debug_State;
 
 #else
-#define DC_ARENA_BREADCRUMB(...) 0
+#define DC_ARENA_BREADCRUMB(...) ((void)0)
 #endif
 
 #define DC_ARENA_CALL(arena, func, ...) (DC_ARENA_BREADCRUMB(arena), func(arena, __VA_ARGS__))
@@ -490,7 +535,6 @@ fn void *arena_alloc_ex_(Arena *arena, isz size, isz align, bool zero_memory, bo
 
 #define arena_copy(arena, src, size) copy_bytes(arena_alloc_nozero(arena, size, 16), src, size)
 
-fn void arena_init(Arena *arena, String name, Arena_Desc const *desc);
 fn Arena *arena_make_ex(String name, Arena_Desc const *desc);
 fn Arena *arena_make(String name);
 fn Arena *arena_make_child(Arena *parent, String name, Arena_Desc const *desc);
@@ -498,13 +542,17 @@ fn void arena_add_child(Arena *parent, Arena *child);
 fn void arena_destroy(Arena *arena); // destroys all children
 fn void arena_destroy_nonrecursive(Arena *arena); // does not destroy children
 fn Arena *arena_bootstrap_(String name, isz size, isz align, isz offset_to_member, Arena **typecheck);
-#define arena_bootstrap(type, arena_member) (type *)arena_bootstrap_(S(#type), dc_sizeof(type), dc_alignof(type), dc_offsetof(type, arena_member), &((type *)(0))->arena_member)
+fn Arena *arena_bootstrap_ex_(String name, Arena_Desc const *desc, isz size, isz align, isz offset_to_member, Arena **typecheck);
+// the last argument only type checks arena_member, it is never evaluated
+#define arena_bootstrap(type, arena_member) (type *)arena_bootstrap_(S(#type), dc_sizeof(type), dc_alignof(type), dc_offsetof(type, arena_member), 1 ? NULL : &((type *)(0))->arena_member)
+#define arena_bootstrap_ex(type, arena_member, desc) (type *)arena_bootstrap_ex_(S(#type), desc, dc_sizeof(type), dc_alignof(type), dc_offsetof(type, arena_member), 1 ? NULL : &((type *)(0))->arena_member)
 
 fn isz arena_capacity(Arena const *arena);
 fn isz arena_used(Arena const *arena);
 fn isz arena_committed(Arena const *arena);
 fn isz arena_remaining(Arena const *arena);
 fn isz arena_remaining_with_align(Arena const *arena, isz align);
+fn bool arena_contains_pointer(Arena const *arena, void const *pointer); // true if pointer points into memory allocated from the arena
 fn void arena_ensure_committed(Arena *arena, isz size, isz align);
 
 typedef u32 Arena_Reset_Flags;
@@ -536,6 +584,82 @@ fn void arena_reset_temp_arenas(void);
 #define Arena_ScopedTemp for (Arena *temp = arena_get_temp(); temp != NULL; (arena_release_temp(temp), temp = NULL))
 
 //
+// Range
+//
+
+fn_local Range make_range(isz first, isz one_past_last)
+{
+	Range range;
+	range.first         = first;
+	range.one_past_last = one_past_last;
+	return range;
+}
+
+fn_local Range inverted_infinity_range(void)
+{
+	Range result;
+	result.first         = INT64_MAX;
+	result.one_past_last = INT64_MIN;
+	return result;
+}
+
+
+fn_local isz clamp_to_range(isz value, Range bounds)
+{
+	if (value >= bounds.one_past_last) value = bounds.one_past_last - 1;
+	if (value <  bounds.first)         value = bounds.first;
+	return value;
+}
+
+fn_local Range clamp_range(Range range, Range bounds)
+{
+	if (range.first           < bounds.first          ) range.first         = bounds.first;
+	if (range.first           > bounds.one_past_last  ) range.first         = bounds.one_past_last;
+	if (range.one_past_last   < bounds.first          ) range.one_past_last = bounds.first;
+	if (range.one_past_last   > bounds.one_past_last  ) range.one_past_last = bounds.one_past_last;
+	return range;
+}
+
+// orders first and one_past_last so that first <= one_past_last
+fn_local Range make_sanitary_range(isz a, isz b)
+{
+	Range result;
+	result.first         = MIN(a, b);
+	result.one_past_last = MAX(a, b);
+	return result;
+}
+
+fn_local Range sanitize_range(Range range)
+{
+	return make_sanitary_range(range.first, range.one_past_last);
+}
+
+// like range_count, but for ranges that may be reversed
+fn_local isz range_size(Range range)
+{
+	range = sanitize_range(range);
+	return range.one_past_last - range.first;
+}
+
+fn_local Range range_union(Range a, Range b)
+{
+	Range result;
+	result.first         = MIN(a.first, b.first);
+	result.one_past_last = MAX(a.one_past_last, b.one_past_last);
+	return result;
+}
+
+fn_local bool is_in_range(Range range, isz value)
+{
+	return value >= range.first && value < range.one_past_last;
+}
+
+fn_local bool ranges_overlap(Range a, Range b)
+{
+	return a.first < b.one_past_last && b.first < a.one_past_last;
+}
+
+//
 // Strings
 //
 
@@ -546,7 +670,11 @@ fn void arena_reset_temp_arenas(void);
 // Usage: printf("%.*s", Sx(string));
 #define Sx(str) (int)(str).count, (str).chars
 
+#if defined(_WIN32)
 #define S16(text) DC_COMPOUND_LIT(String16) { (char16 *)(L"" text), sizeof(L"" text) / sizeof(char16) - 1 }
+#else
+#define S16(text) DC_COMPOUND_LIT(String16) { (char16 *)(u"" text), sizeof(u"" text) / sizeof(char16) - 1 }
+#endif
 
 // Single Character
 fn bool char_is_whitespace(char c);
@@ -554,7 +682,9 @@ fn bool char_is_newline(char c);
 fn bool char_is_path_separator(char c);
 fn bool char_is_alphabetic(char c);
 fn bool char_is_numeric(char c);
+fn bool char_is_numeric_or_hex(char c);
 fn bool char_is_alphanumeric(char c);
+fn bool char_is_alphanum_underscore(char c);
 fn char char_to_lower(char c);
 fn char char_to_upper(char c);
 fn int digit_from_char(char c);
@@ -667,6 +797,8 @@ fn isz string_calculate_levenshtein_distance(String s, String t, String_Match_Fl
 fn void path_normalize_in_place(String *path);
 fn String path_normalize(Arena *arena, String path);
 fn String path_leaf(String path);
+// joins with a '/' unless a already ends or b already starts with a path separator
+fn String path_join(Arena *arena, String a, String b);
 fn String path_directory(String path);
 /*
 	gets the extension from the path, including the dot
@@ -776,11 +908,26 @@ typedef struct String_Node
 
 typedef struct String_List
 {
-    String_Node *first;
+	String_Node *first;
 	String_Node *last;
+	isz node_count;
+	isz total_count; // sum of the counts of all strings in the list
 } String_List;
 
-// TODO(daniel): String List functions
+typedef u32 String_Join_Flags;
+enum
+{
+	String_Join_Flag_separator_before_first = (1u << 0),
+	String_Join_Flag_separator_after_last   = (1u << 1),
+};
+
+fn void string_list_push_node(String_List *list, String_Node *node);
+fn void string_list_push     (Arena *arena, String_List *list, String string); // does not copy the string
+fn void string_list_push_copy(Arena *arena, String_List *list, String string);
+fn void string_list_pushf    (Arena *arena, String_List *list, char const *fmt, ...);
+fn void string_list_pushf_va (Arena *arena, String_List *list, char const *fmt, va_list args);
+// the result is null terminated
+fn String string_list_join(Arena *arena, String_List const *list, String separator, String_Join_Flags flags);
 
 //
 // String Builder
@@ -1047,6 +1194,9 @@ fn bool futex_signal(Futex *futex);
 fn bool futex_broadcast(Futex *futex);
 
 #if defined(_M_AMD64) || defined(__x86_64__) || defined(__i386__)
+#if !defined(_WIN32)
+#include <immintrin.h>
+#endif
 #define os_processor_yield() _mm_pause()
 #elif defined(__arm64__) || defined(__aarch64__)
 #define os_processor_yield() __asm__ volatile("yield")
@@ -1240,14 +1390,40 @@ fn int entry_point(void);
 }
 #endif
 
+#ifdef __cplusplus
+constexpr String operator ""_str(const char *data, size_t size)
+{
+	String result = {};
+	result.count = (isz)size;
+	result.chars = (char *)data;
+	return result;
+}
+
+#if defined(_WIN32)
+constexpr String16 operator ""_str16(const wchar_t *data, size_t size)
+{
+	String16 result = {};
+	result.count = (isz)size;
+	result.chars = (char16 *)data;
+	return result;
+}
+#endif
+#endif
+
 #endif
 
 #if defined(DC_IMPL)
 
 #if defined(_WIN32)
+	#ifndef WIN32_LEAN_AND_MEAN
 	#define WIN32_LEAN_AND_MEAN
+	#endif
+	#ifndef NOMINMAX
 	#define NOMINMAX
+	#endif
+	#ifndef NONEARFAR
 	#define NONEARFAR
+	#endif
 
 	#if !defined(__cplusplus)
 		#define INITGUID
@@ -1312,7 +1488,9 @@ f32 random_unilateral(Random_Series *r)
 	u32 exponent = 127;
 	u32 mantissa = random_u32(r) >> 9;
 	u32 bits = (exponent << 23) | mantissa;
-	f32 result = *(f32 *)&bits - 1.0f;
+	f32 as_f32;
+	memcpy(&as_f32, &bits, sizeof(as_f32));
+	f32 result = as_f32 - 1.0f;
 	return result;
 }
 
@@ -1321,7 +1499,8 @@ f64 random_unilateral_f64(Random_Series *r)
 	uint64_t exponent = 1023;
 	uint64_t mantissa = random_u64(r) >> 12;
 	uint64_t bits = (exponent << 52) | mantissa;
-	f64 as_f64 = *(f64 *)&bits;
+	f64 as_f64;
+	memcpy(&as_f64, &bits, sizeof(as_f64));
 	f64 result = as_f64 - 1.0;
 	return result;
 }
@@ -1655,6 +1834,7 @@ Arena *arena_make_ex(String name, Arena_Desc const *desc)
 
 	bool ok = vm_commit(arena, DC_ARENA_DEFAULT_MIN_COMMIT_CHARGE);
 	dc_assert(ok);
+	(void)ok;
 
 	arena->buffer           = (u8 *)align_pointer((arena + 1), DC_ARENA_MAX_ALIGN);
 	arena->at               = arena->buffer;
@@ -1692,8 +1872,9 @@ void arena_add_child(Arena *parent, Arena *child)
 
 void arena_destroy(Arena *arena)
 {
-	for (Arena *child = arena->first_child; child; child = child->next)
+	for (Arena *child = arena->first_child, *next = NULL; child; child = next)
 	{
+		next = child->next;
 		arena_destroy(child);
 	}
 
@@ -1710,9 +1891,17 @@ void arena_destroy_nonrecursive(Arena *arena)
 
 Arena *arena_bootstrap_(String name, isz size, isz align, isz offset_to_member, Arena **typecheck)
 {
+	Arena_Desc desc;
+	desc.capacity = DC_ARENA_DEFAULT_CAPACITY;
+
+	return arena_bootstrap_ex_(name, &desc, size, align, offset_to_member, typecheck);
+}
+
+Arena *arena_bootstrap_ex_(String name, Arena_Desc const *desc, isz size, isz align, isz offset_to_member, Arena **typecheck)
+{
 	(void)typecheck;
 
-	Arena *arena = arena_make(name);
+	Arena *arena = arena_make_ex(name, desc);
 	void *result = arena_alloc(arena, size, align);
 
 	// Copying the arena pointer, not the arena
@@ -1746,6 +1935,12 @@ isz arena_remaining_with_align(Arena const *arena, isz align)
 	return arena->end - (u8 *)align_pointer(arena->at, align);
 }
 
+bool arena_contains_pointer(Arena const *arena, void const *pointer)
+{
+	u8 const *p = (u8 const *)pointer;
+	return p >= (u8 const *)arena && p < arena->at;
+}
+
 void arena_ensure_committed(Arena *arena, isz size, isz align)
 {
 	u8 *at = align_pointer(arena->at, align);
@@ -1756,6 +1951,7 @@ void arena_ensure_committed(Arena *arena, isz size, isz align)
 
 		bool ok = vm_commit(arena->committed, commit_size);
 		dc_assert(ok);
+		(void)ok;
 
 		arena->committed = commit_dst;
 	}
@@ -1767,11 +1963,12 @@ void arena_reset_ex(Arena *arena, isz min_commit_charge, Arena_Reset_Flags flags
 	{
 		for (Arena *child = arena->first_child; child; child = child->next)
 		{
-			arena_reset_ex(arena, min_commit_charge, flags);
+			arena_reset_ex(child, min_commit_charge, flags);
 		}
 	}
 
 	arena->at = arena->buffer;
+	arena->current_scope = NULL; // the scopes lived in the memory that was just reset
 
 	b32 should_decommit = (flags & Arena_Reset_Flag_decommit);
 
@@ -1918,8 +2115,15 @@ Arena *arena_get_temp_unscoped(void)
 void arena_reset_temp_arenas(void)
 {
 	Thread_Context *tctx = get_tctx();
-	arena_reset(tctx->temp_arenas[0]);
-	arena_reset(tctx->temp_arenas[1]);
+	for (isz i = 0; i < dc_countof(tctx->temp_arenas); i += 1)
+	{
+		// temp arenas are created on first use
+		if (tctx->temp_arenas[i] != NULL)
+		{
+			dc_assert(tctx->temp_arenas[i]->current_scope == NULL);
+			arena_reset(tctx->temp_arenas[i]);
+		}
+	}
 }
 
 //
@@ -1967,6 +2171,11 @@ bool char_is_alphanumeric(char c)
 	bool alpha = char_is_alphabetic(c);
 	bool num   = char_is_numeric(c);
 	return alpha|num;
+}
+
+bool char_is_alphanum_underscore(char c)
+{
+	return c == '_' || char_is_alphanumeric(c);
 }
 
 char char_to_lower(char c)
@@ -2053,7 +2262,7 @@ isz cstring_count(char const *str)
 isz cstring16_count(char16 const *str)
 {
 	isz result = 0;
-	for (u16 const *c = str; *c; c += 1, result += 1);
+	for (char16 const *c = str; *c; c += 1, result += 1);
 	return result;
 }
 
@@ -2110,9 +2319,11 @@ String substring_range(String str, isz first, isz one_past_last)
 
 String string_null_terminate(Arena *arena, String str)
 {
+	isz count = MAX(0, str.count);
+
 	String result;
-	result.chars = arena_alloc_array_nozero(arena, str.count + 1, char);
-	result.count = str.count;
+	result.chars = arena_alloc_array_nozero(arena, count + 1, char);
+	result.count = count;
 
 	copy_array(result.chars, str.chars, result.count);
 	result.chars[result.count] = '\0';
@@ -2211,7 +2422,7 @@ rune utf8_decode(char const **cursor, isz *remaining)
 
 rune utf16_decode(char16 const **cursor, isz *remaining)
 {
-	u16 const *s = *cursor;
+	char16 const *s = *cursor;
 	rune unit = s[0];
 
 	if (unit >= 0xD800 && unit <= 0xDBFF)
@@ -2305,7 +2516,7 @@ isz utf8_from_utf16_into_buffer(char *dst, isz dst_capacity, char16 const *src, 
 	isz required = 1; // The null terminator.
 	isz written = 0;
 	bool truncated = (dst == NULL || dst_capacity == 0);
-	u16 const *cursor = src;
+	char16 const *cursor = src;
 	isz remaining = (src != NULL) ? src_length : 0;
 
 	while (remaining > 0 && *cursor != 0)
@@ -2643,10 +2854,10 @@ String string_escapify(Arena *arena, String string)
 	{
 		switch (string.chars[i])
 		{
-			case '\n': result.chars[at++] = '\\'; result.chars[at++] = '\n'; break;
-			case '\r': result.chars[at++] = '\\'; result.chars[at++] = '\r'; break;
-			case '\t': result.chars[at++] = '\\'; result.chars[at++] = '\t'; break;
-			case '\v': result.chars[at++] = '\\'; result.chars[at++] = '\v'; break;
+			case '\n': result.chars[at++] = '\\'; result.chars[at++] = 'n'; break;
+			case '\r': result.chars[at++] = '\\'; result.chars[at++] = 'r'; break;
+			case '\t': result.chars[at++] = '\\'; result.chars[at++] = 't'; break;
+			case '\v': result.chars[at++] = '\\'; result.chars[at++] = 'v'; break;
 			case  '"': result.chars[at++] = '\\'; result.chars[at++] =  '"'; break;
 			case '\\': result.chars[at++] = '\\'; result.chars[at++] = '\\'; break;
 			default: result.chars[at++] = string.chars[i];
@@ -2729,23 +2940,12 @@ bool string_match_ex(String a, String b, String_Match_Flags flags)
 	return true;
 }
 
-// TODO(daniel): Computer Enhance homework! Is this faster than the naive loop?
 bool string_match(String a, String b)
 {
 	if (a.count != b.count) return false;
-	isz oct_count = (a.count >> 3);
-	isz single_count = a.count - (oct_count << 3);
-	u64 *oct_a = (u64 *)a.chars;
-	u64 *oct_b = (u64 *)b.chars;
-	for (isz i = 0; i < oct_count; i += 1)
-	{
-		if (oct_a[i] != oct_b[i]) return false;
-	}
-	for (isz i = (oct_count << 3); i < (oct_count << 3) + single_count; i += 1)
-	{
-		if (a.chars[i] != b.chars[i]) return false;
-	}
-	return true;
+	if (a.count == 0) return true;
+	// reading the strings as u64s would be unaligned and break strict aliasing, memcmp does that legally
+	return memcmp(a.chars, b.chars, (size_t)a.count) == 0;
 }
 
 bool string16_match(String16 a, String16 b)
@@ -2842,13 +3042,52 @@ isz string_find_last_char(String string, char c, String_Match_Flags flags)
 	return string.count;
 }
 
+// Shift-or (bitap) search: bit i of the state is clear while the last i+1 characters of the text
+// match the first i+1 characters of the pattern. Works for patterns shorter than 64 characters.
+fn_local isz string_find_substring_bitap(String text, String pattern, String_Match_Flags flags, bool backwards)
+{
+	isz m = pattern.count;
+
+	u64 pattern_mask[256];
+	for (isz i = 0; i < 256; i += 1) pattern_mask[i] = ~0ull;
+
+	for (isz i = 0; i < m; i += 1)
+	{
+		char c = pattern.chars[backwards ? m - i - 1 : i];
+		if (flags & SM_insensitive) c = char_to_lower(c);
+		pattern_mask[(u8)c] &= ~(1ull << i);
+	}
+
+	u64 state = ~1ull;
+	for (isz i = 0; i < text.count; i += 1)
+	{
+		char c = text.chars[backwards ? text.count - i - 1 : i];
+		if (flags & SM_insensitive) c = char_to_lower(c);
+
+		state |= pattern_mask[(u8)c];
+		state <<= 1;
+
+		if ((state & (1ull << m)) == 0)
+		{
+			return backwards ? text.count - i - 1 : i - m + 1;
+		}
+	}
+
+	return text.count;
+}
+
 isz string_find_substring(String text, String pattern, String_Match_Flags flags)
 {
-	// TODO(daniel): cool fast version
+	if (pattern.count == 0) return 0;
 	if (pattern.count > text.count) return text.count;
 
+	if (pattern.count < 64)
+	{
+		return string_find_substring_bitap(text, pattern, flags, false);
+	}
+
 	String window = substring(text, 0, pattern.count);
-	for (isz i = 0; i < text.count - pattern.count; i += 1)
+	for (isz i = 0; i <= text.count - pattern.count; i += 1)
 	{
 		if (string_match_ex(window, pattern, flags))
 		{
@@ -2861,8 +3100,13 @@ isz string_find_substring(String text, String pattern, String_Match_Flags flags)
 
 isz string_find_substring_backwards(String text, String pattern, String_Match_Flags flags)
 {
-	// TODO(daniel): cool fast version
+	if (pattern.count == 0) return text.count;
 	if (pattern.count > text.count) return text.count;
+
+	if (pattern.count < 64)
+	{
+		return string_find_substring_bitap(text, pattern, flags, true);
+	}
 
 	String window = substring(text, text.count - pattern.count, pattern.count);
 	for (isz i = text.count - pattern.count; i >= 0; i -= 1)
@@ -2916,44 +3160,43 @@ fn String string_find_enclosed_group(String string, char open, char close, bool 
 
 isz string_calculate_levenshtein_distance(String s, String t, String_Match_Flags flags)
 {
-	// TODO(daniel): Improve this naive implementation
-	if (s.count * t.count > (1ll << 16)) return -1;
+	// only the previous row of the distance matrix is needed to compute the next one
+	isz n = s.count;
+	isz m = t.count;
 
-	i32 n = (i32)s.count;
-	i32 m = (i32)t.count;
-	i32 k = n + 1;
-
-	i32 result = -1;
+	isz result = 0;
 
 	Arena_ScopedTemp {
-		i32 *matrix = arena_alloc_array(temp, (n + 1) * (m + 1), i32);
+		isz *prev = arena_alloc_array_nozero(temp, m + 1, isz);
+		isz *curr = arena_alloc_array_nozero(temp, m + 1, isz);
 
-		for (i32 i = 1; i <= n; i += 1) matrix[i    ] = i;
-		for (i32 i = 1; i <= m; i += 1) matrix[i * k] = i;
+		for (isz j = 0; j <= m; j += 1) prev[j] = j;
 
-		for (i32 i = 1; i <= n; i += 1)
+		for (isz i = 1; i <= n; i += 1)
 		{
 			char si = s.chars[i - 1];
-
 			if (flags & SM_insensitive) si = char_to_lower(si);
 
-			for (i32 j = 1; j <= m; j += 1)
+			curr[0] = i;
+
+			for (isz j = 1; j <= m; j += 1)
 			{
 				char tj = t.chars[j - 1];
-
 				if (flags & SM_insensitive) tj = char_to_lower(tj);
 
-				i32 cost = (si == tj ? 0 : 1);
+				isz cost = (si == tj ? 0 : 1);
 
-				i32 a = matrix[(i - 1) + (j    ) * k] + 1;
-				i32 b = matrix[(i    ) + (j - 1) * k] + 1;
-				i32 c = matrix[(i - 1) + (j - 1) * k] + cost;
+				isz a = prev[j    ] + 1;
+				isz b = curr[j - 1] + 1;
+				isz c = prev[j - 1] + cost;
 
-				matrix[i + j*k] = MIN(a, MIN(b, c));
+				curr[j] = MIN(a, MIN(b, c));
 			}
+
+			isz *swap = prev; prev = curr; curr = swap;
 		}
 
-		result = matrix[n + m*k];
+		result = prev[m];
 	}
 
 	return result;
@@ -3002,6 +3245,14 @@ String path_normalize(Arena *arena, String path)
 	result.count = at;
 
 	return result;
+}
+
+String path_join(Arena *arena, String a, String b)
+{
+	bool need_separator = (a.count > 0 && b.count > 0 &&
+						   !char_is_path_separator(string_peek(a, -1)) &&
+						   !char_is_path_separator(string_peek(b,  0)));
+	return string_format(arena, "%.*s%s%.*s", Sx(a), need_separator ? "/" : "", Sx(b));
 }
 
 String path_leaf(String path)
@@ -3086,8 +3337,8 @@ char *string_end(String string)
 
 char string_peek(String string, isz index)
 {
-	if (index < 0) index = string.count - index;
-	if (index < string.count)
+	if (index < 0) index = string.count + index;
+	if (index >= 0 && index < string.count)
 	{
 		return string.chars[index];
 	}
@@ -3509,6 +3760,80 @@ Parse_Number_Result string_parse_f32(String string)
 {
 	Parse_Number_Result result = string_parse_f64(string);
 	result.value_f32 = (f32)result.value_f64;
+	return result;
+}
+
+//
+// String List
+//
+
+void string_list_push_node(String_List *list, String_Node *node)
+{
+	dll_push_back(list->first, list->last, node);
+	list->node_count  += 1;
+	list->total_count += node->string.count;
+}
+
+void string_list_push(Arena *arena, String_List *list, String string)
+{
+	String_Node *node = arena_alloc_struct_nozero(arena, String_Node);
+	node->string = string;
+	string_list_push_node(list, node);
+}
+
+void string_list_push_copy(Arena *arena, String_List *list, String string)
+{
+	string_list_push(arena, list, string_copy(arena, string));
+}
+
+void string_list_pushf(Arena *arena, String_List *list, char const *fmt, ...)
+{
+	va_list args;
+	va_start(args, fmt);
+	string_list_pushf_va(arena, list, fmt, args);
+	va_end(args);
+}
+
+void string_list_pushf_va(Arena *arena, String_List *list, char const *fmt, va_list args)
+{
+	string_list_push(arena, list, string_format_va(arena, fmt, args));
+}
+
+String string_list_join(Arena *arena, String_List const *list, String separator, String_Join_Flags flags)
+{
+	isz separator_count = 0;
+	if (list->node_count > 0)
+	{
+		separator_count = list->node_count - 1;
+		if (flags & String_Join_Flag_separator_before_first) separator_count += 1;
+		if (flags & String_Join_Flag_separator_after_last)   separator_count += 1;
+	}
+
+	String result = string_allocate_with_null_terminator(arena, list->total_count + separator_count*separator.count);
+
+	char *at = result.chars;
+
+	if (flags & String_Join_Flag_separator_before_first)
+	{
+		copy_array(at, separator.chars, separator.count);
+		at += separator.count;
+	}
+
+	for (String_Node *node = list->first; node; node = node->next)
+	{
+		copy_array(at, node->string.chars, node->string.count);
+		at += node->string.count;
+
+		if (node->next || (flags & String_Join_Flag_separator_after_last))
+		{
+			copy_array(at, separator.chars, separator.count);
+			at += separator.count;
+		}
+	}
+
+	dc_assert(at == result.chars + result.count);
+	*at = '\0';
+
 	return result;
 }
 
@@ -5012,9 +5337,9 @@ int test_report(Test_Context *t)
 TLS_Handle tls_allocate(void)
 {
 #if defined(_WIN32)
-	TLS_Handle result = {
-		.handle = TlsAlloc(),
-	};
+	TLS_Handle result;
+	zero_struct(&result);
+	result.handle = TlsAlloc();
 	result.is_allocated = result.handle != TLS_OUT_OF_INDEXES;
 #else
 	TLS_Handle result;
@@ -5068,6 +5393,10 @@ void tls_set(TLS_Handle handle, void *value)
 #include <os/os_sync_wait_on_address.h>
 #elif defined(_WIN32)
 #pragma comment(lib, "Synchronization.lib")
+#elif defined(__linux__)
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#include <time.h>
 #endif
 
 bool futex_wait(Futex *futex, u32 expected_value)
@@ -5097,10 +5426,36 @@ bool futex_wait_with_timeout(Futex *futex, u32 expected_value, u64 timeout_ns)
 		return true;
 	}
 
-	switch (errno())
+	switch (errno)
 	{
 		case -EINTR:
 		case -EFAULT:
+			return true;
+	}
+
+	return false;
+#elif defined(__linux__)
+	struct timespec timeout;
+	struct timespec *timeout_ptr = NULL;
+
+	if (timeout_ns > 0)
+	{
+		timeout.tv_sec = (time_t)(timeout_ns / 1000000000ull);
+		timeout.tv_nsec = (long)(timeout_ns % 1000000000ull);
+		timeout_ptr = &timeout;
+	}
+
+	long err = syscall(SYS_futex, (u32 *)futex, FUTEX_WAIT_PRIVATE, expected_value, timeout_ptr, NULL, 0);
+
+	if (err == 0)
+	{
+		return true;
+	}
+
+	switch (errno)
+	{
+		case EAGAIN:
+		case EINTR:
 			return true;
 	}
 
@@ -5117,6 +5472,8 @@ bool futex_signal(Futex *futex)
 	return true;
 #elif defined(__APPLE__)
 	return os_sync_wake_by_address_any(futex, sizeof(*futex), 0) == 0;
+#elif defined(__linux__)
+	return syscall(SYS_futex, (u32 *)futex, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0) >= 0;
 #else
 #error TODO: Other platforms
 #endif
@@ -5129,6 +5486,8 @@ bool futex_broadcast(Futex *futex)
 	return true;
 #elif defined(__APPLE__)
 	return os_sync_wake_by_address_all(futex, sizeof(*futex), 0) == 0;
+#elif defined(__linux__)
+	return syscall(SYS_futex, (u32 *)futex, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0) >= 0;
 #else
 #error TODO: Other platforms
 #endif
@@ -5209,7 +5568,7 @@ void work_stealing_queue_init(Work_Stealing_Queue *q, u16 *indices, isz size)
 	q->bottom  = 0;
 	q->size    = size;
 	q->mask    = size - 1;
-	q->indices = indices;
+	q->indices = (DC_ATOMIC(u16) *)indices;
 }
 
 bool work_stealing_queue_push(Work_Stealing_Queue *q, u16 index)
@@ -5295,6 +5654,7 @@ fn_local Job *allocate_job(Job_System_Worker_Thread *thread)
 
 	// If the allocated flag is set, we overflowed the job allocator
 	dc_assert((flags & Job_Flag__allocated) == 0);
+	(void)flags;
 
 	return job;
 }
@@ -5331,6 +5691,7 @@ fn_local void finish_job(Job_System *job_system, Job *job)
 
 		// If the allocated flag was not set we must've had some kind of corruption
 		dc_assert((flags & Job_Flag__allocated) != 0);
+		(void)flags;
 
 		if (job->parent != 0xFFFFu)
 		{
@@ -5397,7 +5758,7 @@ fn_local void job_system_worker_thread_loop(Job_System_Worker_Thread *thread)
 
 fn_local void job_system_worker_thread_proc(Thread *in_thread)
 {
-	Job_System_Worker_Thread *thread = in_thread->user_ptrs[0];
+	Job_System_Worker_Thread *thread = (Job_System_Worker_Thread *)in_thread->user_ptrs[0];
 
 	Job_System *job_system = thread->job_system;
 	tls_set(job_system->this_thread, thread);
@@ -5483,7 +5844,7 @@ Job *job_create_with_data(Job_Proc proc, Job *parent, void const *data, isz data
 		atomic_fetch_add_explicit(&parent->unfinished_jobs, 1, memory_order_relaxed);
 	}
 
-	Job_System_Worker_Thread *thread = tls_get(_G->job_system->this_thread);
+	Job_System_Worker_Thread *thread = (Job_System_Worker_Thread *)tls_get(_G->job_system->this_thread);
 
 	Job *job = allocate_job(thread);
 	job->proc               = proc ? proc : job_empty;
@@ -5502,7 +5863,7 @@ Job *job_create_with_data(Job_Proc proc, Job *parent, void const *data, isz data
 void job_run(Job *job)
 {
 	Job_System *job_system = _G->job_system;
-	Job_System_Worker_Thread *thread = tls_get(job_system->this_thread);
+	Job_System_Worker_Thread *thread = (Job_System_Worker_Thread *)tls_get(job_system->this_thread);
 
 	if (job->flags & Job_Flag_run_immediately)
 	{
@@ -5541,7 +5902,7 @@ void job_wait(Job *job)
 	if (job == NULL) return;
 
 	Job_System *job_system = _G->job_system;
-	Job_System_Worker_Thread *thread = tls_get(job_system->this_thread);
+	Job_System_Worker_Thread *thread = (Job_System_Worker_Thread *)tls_get(job_system->this_thread);
 
 	while (!job_has_completed(job))
 	{
@@ -5560,7 +5921,7 @@ void job_wait(Job *job)
 void job_wait_all(void)
 {
 	Job_System *job_system = _G->job_system;
-	Job_System_Worker_Thread *thread = tls_get(job_system->this_thread);
+	Job_System_Worker_Thread *thread = (Job_System_Worker_Thread *)tls_get(job_system->this_thread);
 
 	while (atomic_load_explicit(&job_system->jobs_in_flight, memory_order_relaxed) > 0)
 	{
@@ -5674,7 +6035,9 @@ Thread_Context *get_tctx(void)
 
 	if (result == NULL)
 	{
-		result = arena_alloc_struct(_G->arena, Thread_Context);
+		// not allocated from _G->arena, which isn't safe to touch from several threads at once
+		result = (Thread_Context *)vm_alloc(NULL, dc_sizeof(Thread_Context)).bytes;
+		dc_assert(result != NULL);
 		tls_set(_G->tctx, result);
 	}
 
@@ -5723,6 +6086,12 @@ int main(int argc, char **argv)
 #if defined(_MSC_VER) && (_MSC_VER < 1900)
 #define STB_SPRINTF_MSVC_MODE
 #endif
+#endif
+
+// DC_EDIT: unaligned stores are undefined behaviour (and trap on some targets), so dc.h formats with
+// aligned accesses unless DC_STB_SPRINTF_ALLOW_UNALIGNED is defined
+#if !defined(DC_STB_SPRINTF_ALLOW_UNALIGNED) && !defined(STB_SPRINTF_NOUNALIGNED)
+#define STB_SPRINTF_NOUNALIGNED
 #endif
 
 #ifdef STB_SPRINTF_NOUNALIGNED // define this before inclusion to force stbsp_sprintf to always use aligned accesses
@@ -6025,10 +6394,13 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
          }
          break;
 // DC_EDIT_BEGIN: slice-style-strings
-	  case 'c': // c for "counted" string
-	     fl |= STBSP__DC_COUNTED_STRING;
-		 ++f;
-		 break;
+	  case 'c': // c for "counted" string, as in %cs. A plain %c is still a char.
+	     if (f[1] == 's')
+	     {
+	        fl |= STBSP__DC_COUNTED_STRING;
+	        ++f;
+	     }
+	     break;
 // DC_EDIT_END
       // are we 64-bit on intmax? (c99)
       case 'j':
