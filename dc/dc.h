@@ -84,7 +84,13 @@ typedef u16      b16;
 typedef u32      b32;
 typedef u64      b64;
 
+#if INTPTR_MAX == INT64_MAX
+// Same type as i64 everywhere, intptr_t is long on macOS while int64_t is long long, which makes overloads on i64
+// ambiguous for isz arguments
+typedef int64_t  isz;
+#else
 typedef intptr_t isz;
+#endif
 
 typedef size_t   usz;
 
@@ -127,6 +133,9 @@ typedef int32_t rune;
 #define ArrayCount(x) ((isz)(sizeof(x) / sizeof((x)[0])))
 #define dc_countof(x) ArrayCount(x)
 
+// NOTE: System headers (sys/param.h on macOS) may have defined these already
+#undef MIN
+#undef MAX
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define CLAMP(x, lo, hi) ((x) < (lo) ? (lo) : (x) > (hi) ? (hi) : (x))
@@ -135,6 +144,12 @@ typedef int32_t rune;
 #define MB(x) ((isz)(x) << 20)
 #define GB(x) ((isz)(x) << 30)
 #define TB(x) ((isz)(x) << 40)
+	
+#define SWAP(type, a, b) do { \
+		type __temp = a;      \
+		a = b;                \
+		b = __temp;           \
+	} while (false)
 
 #define round_up_pow2(x, y) ((y) > 0 ? (((x) + ((y) - 1)) & (-(isz)(y))) : (x))
 #define round_down_pow2(x, y) ((y) > 0 ? ((x) & (-(isz)(y))) : (x))
@@ -414,7 +429,7 @@ fn_local String string_from_memory(Memory mem)
 }
 
 // Virtual Memory
-fn isz vm_page_size(void);
+fn isz vm_get_page_size(void);
 fn Memory vm_reserve(void *address, isz size);
 fn bool vm_commit(void *address, isz size);
 fn Memory vm_alloc(void *address, isz size);
@@ -483,6 +498,7 @@ typedef enum Arena_Mode
 typedef struct Arena_Desc
 {
 	isz capacity;
+	isz commit_chunk_size; // what memory gets committed in, and what the arena starts out with. 0 for DC_ARENA_COMMIT_CHUNK_SIZE
 } Arena_Desc;
 
 typedef struct Arena_Scope
@@ -506,6 +522,8 @@ typedef struct Arena
 	u8 *end;
 	u8 *committed;
 	u8 *zeroed_watermark;
+
+	isz commit_chunk_size;
 
 	Arena_Scope *current_scope;
 
@@ -565,7 +583,7 @@ enum
 
 fn void arena_reset_ex(Arena *arena, isz min_commit_charge, Arena_Reset_Flags flags);
 
- // decommit_if_low_usage with DC_ARENA_DEFAULT_MIN_COMMIT_CHARGE, does not reset children
+ // decommit_if_low_usage down to the arena's commit chunk size, does not reset children
 fn void arena_reset(Arena *arena);
 
 fn bool arena_verify(Arena *arena);
@@ -1634,7 +1652,7 @@ V3 random_in_unit_sphere(Random_Series *r)
 // Virtual Memory
 //
 
-isz vm_page_size(void)
+isz vm_get_page_size(void)
 {
 	local_persist isz page_size = 0;
 
@@ -1722,7 +1740,7 @@ Memory vm_reserve(void *address, isz size)
 
 bool vm_commit(void *address, isz size)
 {
-	isz page_size = vm_page_size();
+	isz page_size = vm_get_page_size();
 
 	u8 *start = (u8 *)round_down_pow2((uintptr_t)address, page_size);
 	u8 *end   = align_pointer((u8 *)address + size, page_size);
@@ -1737,7 +1755,7 @@ Memory vm_alloc(void *address, isz size)
 
 void vm_decommit(void *address, isz size)
 {
-	isz page_size = vm_page_size();
+	isz page_size = vm_get_page_size();
 
 	// rounded inward, so a partially covered page keeps whatever still lives on it
 	u8 *start = align_pointer(address, page_size);
@@ -1830,17 +1848,21 @@ Arena *arena_make_ex(String name, Arena_Desc const *desc)
 {
 	(void)name;
 
+	isz commit_chunk_size = desc->commit_chunk_size ? desc->commit_chunk_size : DC_ARENA_COMMIT_CHUNK_SIZE;
+	dc_assert(commit_chunk_size >= (isz)sizeof(Arena) + DC_ARENA_MAX_ALIGN);
+
 	Arena *arena = (Arena *)(vm_reserve(NULL, desc->capacity).bytes);
 
-	bool ok = vm_commit(arena, DC_ARENA_DEFAULT_MIN_COMMIT_CHARGE);
+	bool ok = vm_commit(arena, commit_chunk_size);
 	dc_assert(ok);
 	(void)ok;
 
-	arena->buffer           = (u8 *)align_pointer((arena + 1), DC_ARENA_MAX_ALIGN);
-	arena->at               = arena->buffer;
-	arena->end              = (u8 *)arena + desc->capacity;
-	arena->committed        = (u8 *)arena + DC_ARENA_DEFAULT_MIN_COMMIT_CHARGE;
-	arena->zeroed_watermark = arena->buffer;
+	arena->buffer            = (u8 *)align_pointer((arena + 1), DC_ARENA_MAX_ALIGN);
+	arena->at                = arena->buffer;
+	arena->end               = (u8 *)arena + desc->capacity;
+	arena->committed         = (u8 *)arena + commit_chunk_size;
+	arena->zeroed_watermark  = arena->buffer;
+	arena->commit_chunk_size = commit_chunk_size;
 #if DC_ARENA_DEBUG
 	string_into_storage(arena->name, name);
 #endif
@@ -1850,7 +1872,7 @@ Arena *arena_make_ex(String name, Arena_Desc const *desc)
 
 Arena *arena_make(String name)
 {
-	Arena_Desc desc;
+	Arena_Desc desc = {0};
 	desc.capacity = DC_ARENA_DEFAULT_CAPACITY;
 
 	return arena_make_ex(name, &desc);
@@ -1891,7 +1913,7 @@ void arena_destroy_nonrecursive(Arena *arena)
 
 Arena *arena_bootstrap_(String name, isz size, isz align, isz offset_to_member, Arena **typecheck)
 {
-	Arena_Desc desc;
+	Arena_Desc desc = {0};
 	desc.capacity = DC_ARENA_DEFAULT_CAPACITY;
 
 	return arena_bootstrap_ex_(name, &desc, size, align, offset_to_member, typecheck);
@@ -1946,7 +1968,7 @@ void arena_ensure_committed(Arena *arena, isz size, isz align)
 	u8 *at = align_pointer(arena->at, align);
 	if (at + size > arena->committed)
 	{
-		u8 *commit_dst  = align_pointer(at + size, DC_ARENA_COMMIT_CHUNK_SIZE);
+		u8 *commit_dst  = align_pointer(at + size, arena->commit_chunk_size);
 		isz commit_size = commit_dst - arena->committed;
 
 		bool ok = vm_commit(arena->committed, commit_size);
@@ -2001,7 +2023,7 @@ void arena_reset_ex(Arena *arena, isz min_commit_charge, Arena_Reset_Flags flags
 
 void arena_reset(Arena *arena)
 {
-	arena_reset_ex(arena, DC_ARENA_DEFAULT_MIN_COMMIT_CHARGE, Arena_Reset_Flag_decommit_if_low_usage);
+	arena_reset_ex(arena, arena->commit_chunk_size, Arena_Reset_Flag_decommit_if_low_usage);
 }
 
 bool arena_verify(Arena *arena)
@@ -5193,7 +5215,7 @@ void dc_logf_va(Log_Level level, String file, isz line, char const *fmt, va_list
 	if (!_G->log_level_enabled[level]) return;
 
 	String level_string = log_level_to_string(level);
-	fprintf(stderr, "[%.*s] %.*s:%zd: ", Sx(level_string), Sx(file), line);
+	fprintf(stderr, "[%.*s] %.*s:%lld: ", Sx(level_string), Sx(file), (long long)line);
 	vfprintf(stderr, fmt, args);
 	fputc('\n', stderr);
 
@@ -5414,11 +5436,11 @@ bool futex_wait_with_timeout(Futex *futex, u32 expected_value, u64 timeout_ns)
 
 	if (timeout_ns > 0)
 	{
-		err = os_sync_wait_on_address_with_timeout(futex, expected_value, sizeof(*futex), 0, OS_CLOCK_MACH_ABSOLUTE_TIME, timeout_ns);
+		err = os_sync_wait_on_address_with_timeout((void *)futex, expected_value, sizeof(*futex), OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME, timeout_ns);
 	}
 	else
 	{
-		err = os_sync_wait_on_address(futex, expected_value, sizeof(*futex), 0);
+		err = os_sync_wait_on_address((void *)futex, expected_value, sizeof(*futex), OS_SYNC_WAIT_ON_ADDRESS_NONE);
 	}
 
 	if (err >= 0)
@@ -5428,8 +5450,8 @@ bool futex_wait_with_timeout(Futex *futex, u32 expected_value, u64 timeout_ns)
 
 	switch (errno)
 	{
-		case -EINTR:
-		case -EFAULT:
+		case EINTR:
+		case EFAULT:
 			return true;
 	}
 
@@ -5471,7 +5493,7 @@ bool futex_signal(Futex *futex)
 	WakeByAddressSingle((void *)futex);
 	return true;
 #elif defined(__APPLE__)
-	return os_sync_wake_by_address_any(futex, sizeof(*futex), 0) == 0;
+	return os_sync_wake_by_address_any((void *)futex, sizeof(*futex), OS_SYNC_WAKE_BY_ADDRESS_NONE) == 0;
 #elif defined(__linux__)
 	return syscall(SYS_futex, (u32 *)futex, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0) >= 0;
 #else
@@ -5485,7 +5507,7 @@ bool futex_broadcast(Futex *futex)
 	WakeByAddressAll((void *)futex);
 	return true;
 #elif defined(__APPLE__)
-	return os_sync_wake_by_address_all(futex, sizeof(*futex), 0) == 0;
+	return os_sync_wake_by_address_all((void *)futex, sizeof(*futex), OS_SYNC_WAKE_BY_ADDRESS_NONE) == 0;
 #elif defined(__linux__)
 	return syscall(SYS_futex, (u32 *)futex, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0) >= 0;
 #else
